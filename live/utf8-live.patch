@@ -1,0 +1,299 @@
+diff --git a/AsyncImageSource.cs b/AsyncImageSource.cs
+index 06a377d..97a5f1c 100644
+--- a/AsyncImageSource.cs
++++ b/AsyncImageSource.cs
+@@ -2,7 +2,6 @@
+ // SPDX-License-Identifier: MIT
+ 
+ using System.Runtime.InteropServices;
+-using System.Text;
+ using ObsInterop;
+ namespace xObsAsyncImageSource;
+ 
+@@ -46,7 +45,7 @@ public class AsyncImageSource
+   public static unsafe void Register()
+   {
+     var sourceInfo = new obs_source_info();
+-    fixed (byte* id = Encoding.UTF8.GetBytes(Module.ModuleName))
++    fixed (byte* id = Module.Utf8CString(Module.ModuleName))
+     {
+       sourceInfo.id = (sbyte*)id;
+       sourceInfo.type = obs_source_type.OBS_SOURCE_TYPE_INPUT;
+@@ -84,16 +83,8 @@ public class AsyncImageSource
+     }
+   }
+ 
+-  //TODO: test to replace this by the new ObsBmem.bstrdup function: https://github.com/kostya9/NetObsBindings/blob/main/NetObsBindings/ObsInterop/ObsBmem.Manual.cs#LL36
+-  static unsafe sbyte* bstrdup(sbyte* str)
+-  {
+-    var managedStr = Marshal.PtrToStringUTF8((IntPtr)str);
+-    if (string.IsNullOrEmpty(managedStr))
+-      return null;
+-    sbyte* dup = (sbyte*)ObsBmem.bmemdup(str, (nuint)managedStr.Length + 1);
+-    dup[managedStr.Length] = 0;
+-    return dup;
+-  }
++  static unsafe sbyte* bstrdup(sbyte* str) =>
++    str == null || *str == 0 ? null : ObsBmem.bstrdup(str);
+   #endregion Helper methods
+ 
+   #region Source API methods
+@@ -116,7 +107,7 @@ public class AsyncImageSource
+     {
+       Module.Log("image_source_load: null file", ObsLogLevel.Debug);
+       Obs.obs_enter_graphics();
+-      ObsImageFile.gs_image_file_ex_free(&context->image);
++      Obs33ImageFile.gs_image_file_ex_free(&context->image);
+       Obs.obs_leave_graphics();
+       return;
+     }
+@@ -124,13 +115,16 @@ public class AsyncImageSource
+     context->file_timestamp = get_modified_timestamp(context->file);
+ 
+     // remember what is supposed to be loaded while still in synchronized context
++    var keepAlive = Obs.obs_source_get_ref(context->source);
++    if (keepAlive == null)
++      return;
+     var file = bstrdup(context->file);
+     var fileString = Marshal.PtrToStringUTF8((IntPtr)file);
+     var persistent = context->persistent;
+     var linear_alpha = context->linear_alpha;
+     var file_timestamp = context->file_timestamp;
+     var last_load = context->last_load;
+-    Task.Run(() =>
++    void LoadImage()
+     {
+       gs_image_file_ex image;
+       Module.Log(string.Format("loading texture '{0}'", fileString), ObsLogLevel.Debug);
+@@ -138,7 +132,7 @@ public class AsyncImageSource
+       var stopwatch = new System.Diagnostics.Stopwatch();
+       stopwatch.Start();
+       // this is what takes too much time within a frame, the whole reason why this plugin exists is to run this here in a thread:
+-      ObsImageFile.gs_image_file_ex_init(&image, file, linear_alpha ? gs_image_alpha_mode.GS_IMAGE_ALPHA_PREMULTIPLY_SRGB : gs_image_alpha_mode.GS_IMAGE_ALPHA_PREMULTIPLY);
++      Obs33ImageFile.gs_image_file_ex_init(&image, file, linear_alpha ? gs_image_alpha_mode.GS_IMAGE_ALPHA_PREMULTIPLY_SRGB : gs_image_alpha_mode.GS_IMAGE_ALPHA_PREMULTIPLY);
+       stopwatch.Stop();
+ 
+       // entering graphics context also ensures syncing to the main thread for the following operations
+@@ -148,7 +142,7 @@ public class AsyncImageSource
+         Module.Log(string.Format("aborting outdated load of texture '{0}'", fileString), ObsLogLevel.Debug);
+         if (file != null)
+           ObsBmem.bfree(file);
+-        ObsImageFile.gs_image_file_ex_free(&image);
++        Obs33ImageFile.gs_image_file_ex_free(&image);
+         Obs.obs_leave_graphics();
+         return;
+       }
+@@ -157,9 +151,9 @@ public class AsyncImageSource
+         Module.Log("discarding outdated previous texture", ObsLogLevel.Debug);
+         if (context->new_file != null)
+           ObsBmem.bfree(context->new_file);
+-        ObsImageFile.gs_image_file_ex_free(&context->new_image);
++        Obs33ImageFile.gs_image_file_ex_free(&context->new_image);
+       }
+-      ObsImageFile.gs_image_file_ex_init_texture(&image);
++      Obs33ImageFile.gs_image_file_ex_init_texture(&image);
+       context->has_new_data = true;
+       context->new_image = image;
+       context->new_file = file;
+@@ -174,6 +168,18 @@ public class AsyncImageSource
+       else
+         Module.Log(string.Format("failed to load texture '{0}'", fileString), ObsLogLevel.Warning);
+       Obs.obs_leave_graphics();
++    }
++
++    _ = Task.Run(() =>
++    {
++      try
++      {
++        LoadImage();
++      }
++      finally
++      {
++        Obs.obs_source_release(keepAlive);
++      }
+     });
+   }
+ 
+@@ -182,7 +188,7 @@ public class AsyncImageSource
+     Module.Log("image_source_unload called", ObsLogLevel.Debug);
+     Obs.obs_enter_graphics();
+     context->last_load = DateTime.UtcNow.Ticks;
+-    ObsImageFile.gs_image_file_ex_free(&context->image);
++    Obs33ImageFile.gs_image_file_ex_free(&context->image);
+     Obs.obs_leave_graphics();
+   }
+ 
+@@ -262,7 +268,7 @@ public class AsyncImageSource
+       context->image.cur_time = 0;
+ 
+       Obs.obs_enter_graphics();
+-      ObsImageFile.gs_image_file_ex_update_texture(&context->image);
++      Obs33ImageFile.gs_image_file_ex_update_texture(&context->image);
+       Obs.obs_leave_graphics();
+ 
+       context->restart_gif = false;
+@@ -301,6 +307,13 @@ public class AsyncImageSource
+ 
+     image_source_unload(context);
+ 
++    if (context->has_new_data)
++    {
++      Obs.obs_enter_graphics();
++      Obs33ImageFile.gs_image_file_ex_free(&context->new_image);
++      Obs.obs_leave_graphics();
++      ObsBmem.bfree(context->new_file);
++    }
+     if (context->file != null)
+       ObsBmem.bfree(context->file);
+     ObsBmem.bfree(context);
+@@ -361,7 +374,7 @@ public class AsyncImageSource
+       // clean up current data
+       if (context->file != null)
+         ObsBmem.bfree(context->file);
+-      ObsImageFile.gs_image_file_ex_free(&context->image);
++      Obs33ImageFile.gs_image_file_ex_free(&context->image);
+ 
+       // move the new data into place
+       context->image = context->new_image;
+@@ -416,12 +429,12 @@ public class AsyncImageSource
+     if ((context->last_time > 0) && Convert.ToBoolean(context->image.is_animated_gif))
+     {
+       var elapsed = frame_time - context->last_time;
+-      var updated = Convert.ToBoolean(ObsImageFile.gs_image_file_ex_tick(&context->image, elapsed));
++      var updated = Convert.ToBoolean(Obs33ImageFile.gs_image_file_ex_tick(&context->image, elapsed));
+ 
+       if (updated)
+       {
+         Obs.obs_enter_graphics();
+-        ObsImageFile.gs_image_file_ex_update_texture(&context->image);
++        Obs33ImageFile.gs_image_file_ex_update_texture(&context->image);
+         Obs.obs_leave_graphics();
+       }
+     }
+@@ -444,9 +457,9 @@ public class AsyncImageSource
+       defaultPath = "";
+ 
+     fixed (byte*
+-      path = Encoding.UTF8.GetBytes(defaultPath),
++      path = Module.Utf8CString(defaultPath),
+       propertyAsyncInfoIdentifierId = "async_info"u8,
+-      propertyAsyncInfoIdentifierText = "(Async)"u8,
++      propertyAsyncInfoIdentifierText = "(Async) · YorVeX · SunjooAn UTF-8 v1.2.2"u8,
+       propertyFileIdentifier = "file"u8,
+       propertyFileCaption = Module.ObsText("File"),
+       propertyUnloadIdentifier = "unload"u8,
+@@ -536,4 +549,4 @@ public class AsyncImageSource
+   #endregion Source API methods
+ 
+ 
+-}
+\ No newline at end of file
++}
+diff --git a/Module.cs b/Module.cs
+index 29643f3..11912db 100644
+--- a/Module.cs
++++ b/Module.cs
+@@ -29,6 +29,8 @@ public static class Module
+   static object _logLock = new Object();
+ 
+   #region Helper methods
++  internal static byte[] Utf8CString(string value) => Encoding.UTF8.GetBytes(value + "\0");
++
+   public static unsafe void Log(string text, ObsLogLevel logLevel)
+   {
+     lock (_logLock)
+@@ -36,19 +38,19 @@ public static class Module
+       if (DebugLog && (logLevel == ObsLogLevel.Debug))
+         logLevel = ObsLogLevel.Info;
+       // need to escape %, otherwise they are treated as format items, but since we provide null as arguments list this crashes OBS
+-      fixed (byte* logMessagePtr = Encoding.UTF8.GetBytes("[" + ModuleName + "] " + text.Replace("%", "%%")))
++      fixed (byte* logMessagePtr = Utf8CString("[" + ModuleName + "] " + text.Replace("%", "%%")))
+         ObsBase.blog((int)logLevel, (sbyte*)logMessagePtr);
+     }
+   }
+ 
+   public static unsafe byte[] ObsText(string identifier, params object[] args)
+   {
+-    return Encoding.UTF8.GetBytes(string.Format(ObsTextString(identifier), args));
++    return Utf8CString(string.Format(ObsTextString(identifier), args));
+   }
+ 
+   public static unsafe byte[] ObsText(string identifier)
+   {
+-    return Encoding.UTF8.GetBytes(ObsTextString(identifier));
++    return Utf8CString(ObsTextString(identifier));
+   }
+ 
+   public static unsafe string ObsTextString(string identifier, params object[] args)
+@@ -58,7 +60,7 @@ public static class Module
+ 
+   public static unsafe string ObsTextString(string identifier)
+   {
+-    fixed (byte* lookupVal = Encoding.UTF8.GetBytes(identifier))
++    fixed (byte* lookupVal = Utf8CString(identifier))
+     {
+       sbyte* lookupResult = null;
+       ObsTextLookup.text_lookup_getstr(_textLookupModule, (sbyte*)lookupVal, &lookupResult);
+@@ -87,14 +89,7 @@ public static class Module
+   }
+ 
+   [UnmanagedCallersOnly(EntryPoint = "obs_module_ver", CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+-  public static uint GetVersion()
+-  {
+-    var major = (uint)Obs.Version.Major;
+-    var minor = (uint)Obs.Version.Minor;
+-    var patch = (uint)Obs.Version.Build;
+-    var version = (major << 24) | (minor << 16) | patch;
+-    return version;
+-  }
++  public static uint GetVersion() => 33u << 24;
+ 
+   [UnmanagedCallersOnly(EntryPoint = "obs_module_load", CallConvs = new[] { typeof(System.Runtime.CompilerServices.CallConvCdecl) })]
+   public static unsafe bool ModuleLoad()
+@@ -103,7 +98,7 @@ public static class Module
+     AsyncImageSource.Register();
+     var assemblyName = System.Reflection.Assembly.GetExecutingAssembly().GetName();
+     Version version = assemblyName.Version!;
+-    Log("Version " + version.Major + "." + version.Minor + " loaded.", ObsLogLevel.Info);
++    Log("Version " + version.ToString(3) + " loaded.", ObsLogLevel.Info);
+     return true;
+   }
+ 
+@@ -125,7 +120,7 @@ public static class Module
+     }
+     if (_textLookupModule != null)
+       ObsTextLookup.text_lookup_destroy(_textLookupModule);
+-    fixed (byte* defaultLocale = Encoding.UTF8.GetBytes(DefaultLocale), currentLocale = Encoding.UTF8.GetBytes(_locale))
++    fixed (byte* defaultLocale = Utf8CString(DefaultLocale), currentLocale = Utf8CString(_locale))
+       _textLookupModule = Obs.obs_module_load_locale(_obsModule, (sbyte*)defaultLocale, (sbyte*)currentLocale);
+   }
+ 
+@@ -142,4 +137,4 @@ public static class Module
+ 
+   #endregion OBS module API methods
+ 
+-}
+\ No newline at end of file
++}
+diff --git a/xObsAsyncImageSource.csproj b/xObsAsyncImageSource.csproj
+index fa7827e..1c9809d 100644
+--- a/xObsAsyncImageSource.csproj
++++ b/xObsAsyncImageSource.csproj
+@@ -13,11 +13,13 @@
+     <PublishAot>true</PublishAot>
+     <Copyright>© 2023-2026 github.com/YorVeX</Copyright>
+     <Authors>https://github.com/YorVeX</Authors>
+-    <AssemblyVersion>1.2.0.0</AssemblyVersion>
++    <AssemblyVersion>1.2.2.0</AssemblyVersion>
++    <FileVersion>1.2.2.0</FileVersion>
++    <Version>1.2.2</Version>
+   </PropertyGroup>
+ 
+   <ItemGroup>
+-    <PackageReference Include="NetObsBindings" Version="33.0.0" />
++    <PackageReference Include="NetObsBindings" Version="32.0.0" />
+   </ItemGroup>
+ 
+-</Project>
+\ No newline at end of file
++</Project>
