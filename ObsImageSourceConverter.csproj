@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <Version>1.0.0</Version>
+    <Authors>SunjooAn</Authors>
+    <Company>SunjooAn</Company>
+    <Product>OBS 이미지 소스 변환기</Product>
+    <Description>OBS 장면 모음의 일반·비동기 이미지 소스 변환기</Description>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Remove="tests/**/*.cs" />
+    <Compile Remove="obs33-plugin/**/*.cs" />
+  </ItemGroup>
+</Project>
